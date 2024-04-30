@@ -71,11 +71,8 @@ static uint8_t *apucDebugP2pRoleState[P2P_ROLE_STATE_NUM] = {
 uint8_t *
 	p2pRoleFsmGetFsmState(
 	IN enum ENUM_P2P_ROLE_STATE eCurrentState) {
-	if (eCurrentState
-		>= P2P_ROLE_STATE_IDLE &&
-		eCurrentState
-		< P2P_ROLE_STATE_NUM)
-		return apucDebugP2pRoleState[eCurrentState];
+	if (eCurrentState < P2P_ROLE_STATE_NUM)
+		return apucDebugP2pRoleState[(uint32_t)eCurrentState];
 
 	return (uint8_t *) DISP_STRING("UNKNOWN");
 }
@@ -1909,10 +1906,36 @@ void p2pRoleFsmRunEventRadarDet(IN struct ADAPTER *prAdapter,
 		uint8_t ucNumOfChannel;
 		uint8_t ch_idx = 0;
 		uint8_t ucChannelNum = 36;
+#if IS_ENABLED(CONFIG_ARM64)
 		struct RF_CHANNEL_INFO aucChannelList
 			[MAX_5G_BAND_CHN_NUM] = {};
 		struct RF_CHANNEL_INFO aucChannelListRdd
 			[MAX_5G_BAND_CHN_NUM] = {};
+#else
+		struct RF_CHANNEL_INFO *aucChannelList = NULL;
+		struct RF_CHANNEL_INFO *aucChannelListRdd = NULL;
+
+		aucChannelList = (struct RF_CHANNEL_INFO *)
+			kalMemAlloc(sizeof(
+				struct RF_CHANNEL_INFO) * MAX_5G_BAND_CHN_NUM,
+				VIR_MEM_TYPE);
+		if (!aucChannelList)
+			goto error;
+
+		aucChannelListRdd = (struct RF_CHANNEL_INFO *)
+			kalMemAlloc(sizeof(
+				struct RF_CHANNEL_INFO) *
+				MAX_5G_BAND_CHN_NUM,
+				VIR_MEM_TYPE);
+		if (!aucChannelListRdd) {
+			kalMemFree(aucChannelList, VIR_MEM_TYPE, sizeof(
+				struct  RF_CHANNEL_INFO) * MAX_5G_BAND_CHN_NUM);
+			goto error;
+		}
+
+		kalMemZero(aucChannelList, sizeof(struct RF_CHANNEL_INFO));
+		kalMemZero(aucChannelListRdd, sizeof(struct RF_CHANNEL_INFO));
+#endif
 
 		if (prP2pRoleFsmInfo->eCurrentState == P2P_ROLE_STATE_DFS_CAC) {
 			p2pRoleFsmStateTransition(prAdapter,
@@ -1969,6 +1992,14 @@ void p2pRoleFsmRunEventRadarDet(IN struct ADAPTER *prAdapter,
 				(struct MSG_HDR *)
 				&prP2pConnReqInfo->rMsgStartAp);
 		}
+#if !IS_ENABLED(CONFIG_ARM64)
+		if (aucChannelList)
+			kalMemFree(aucChannelList, VIR_MEM_TYPE, sizeof(
+				struct	RF_CHANNEL_INFO) * MAX_5G_BAND_CHN_NUM);
+		if (aucChannelListRdd)
+			kalMemFree(aucChannelListRdd, VIR_MEM_TYPE, sizeof(
+				struct	RF_CHANNEL_INFO) * MAX_5G_BAND_CHN_NUM);
+#endif
 	}
 
 error:
@@ -2094,6 +2125,7 @@ void p2pRoleFsmRunEventCsaDone(IN struct ADAPTER *prAdapter,
 			/* SAP: Skip channel request/abort for
 			 * STA+SAP/MCC concurrent cases.
 			 */
+#if !CFG_P2P_FORCE_ROC_CSA
 			if (prAisBssInfo &&
 				(prAisBssInfo->ucPrimaryChannel !=
 				prP2pBssInfo->ucPrimaryChannel) &&
@@ -2102,11 +2134,11 @@ void p2pRoleFsmRunEventCsaDone(IN struct ADAPTER *prAdapter,
 				p2pFuncDfsSwitchCh(prAdapter,
 					prP2pBssInfo,
 					prP2pRoleFsmInfo->rChnlReqInfo);
-			} else {
+			} else
+#endif
 				p2pRoleFsmStateTransition(prAdapter,
 					prP2pRoleFsmInfo,
 					P2P_ROLE_STATE_SWITCH_CHANNEL);
-			}
 		}
 	} else { /* GO */
 		DBGLOG(P2P, INFO, "GO CSA done: %s band\n",

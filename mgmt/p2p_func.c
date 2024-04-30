@@ -1031,7 +1031,11 @@ struct MSDU_INFO *p2pFuncProcessP2pAssocResp(
 		(struct WLAN_ASSOC_RSP_FRAME *) NULL;
 	uint8_t *pucIEBuf = (uint8_t *) NULL;
 	uint16_t u2Offset = 0, u2IELength = 0, u2RspHdrLen = 0;
+#if IS_ENABLED(CONFIG_ARM64)
 	uint8_t aucExtDHIE[1024];
+#else
+	uint8_t *aucExtDHIE = NULL;
+#endif
 	uint16_t u2ExtDHIELen;
 
 	do {
@@ -1066,8 +1070,12 @@ struct MSDU_INFO *p2pFuncProcessP2pAssocResp(
 			if ((IE_ID(pucIEBuf) == ELEM_ID_RESERVED)
 				&& (IE_ID_EXT(pucIEBuf) ==
 				ELEM_EXT_ID_DIFFIE_HELLMAN_PARAM)) {
+#if IS_ENABLED(CONFIG_ARM64)
 				kalMemCopy(aucExtDHIE,
 					pucIEBuf, IE_SIZE(pucIEBuf));
+#else
+				aucExtDHIE = pucIEBuf;
+#endif
 				u2ExtDHIELen = IE_SIZE(pucIEBuf);
 				break;
 			}
@@ -4235,8 +4243,8 @@ p2pFuncParseBeaconContent(IN struct ADAPTER *prAdapter,
 					TIM_IE(pucIE)->ucDTIMPeriod);
 				break;
 			case ELEM_ID_COUNTRY_INFO: /* 7 */
-				if (COUNTRY_IE(pucIE)->ucLength
-					>= ELEM_MIN_LEN_COUNTRY_INFO) {
+				if (COUNTRY_IE(pucIE)->ucLength >= 6 &&
+					COUNTRY_IE(pucIE)->ucLength <= 254) {
 					prP2pBssInfo->ucCountryIELen =
 						COUNTRY_IE(pucIE)->ucLength;
 					kalMemCopy(
@@ -4467,27 +4475,35 @@ p2pFuncParseBeaconContent(IN struct ADAPTER *prAdapter,
 
 				break;
 			case ELEM_ID_EXTENDED_SUP_RATES:	/* 50 *//* V */
+			{
+				uint8_t ucCurrLen =
+					prP2pBssInfo->ucAllSupportedRatesLen;
+				uint8_t ucIeLen =
+					EXT_SUP_RATES_IE(pucIE)->ucLength;
 				/* ELEM_ID_SUP_RATES should be placed
 				 * before ELEM_ID_EXTENDED_SUP_RATES.
 				 */
 				DBGLOG(P2P, TRACE, "Ex Support Rate IE\n");
-				kalMemCopy(&
-					(prP2pBssInfo->aucAllSupportedRates
-					[prP2pBssInfo->ucAllSupportedRatesLen]),
-					EXT_SUP_RATES_IE(pucIE)
+				if (ucIeLen < (RATE_NUM_SW - ucCurrLen)) {
+					kalMemCopy(&
+						(prP2pBssInfo
+						->aucAllSupportedRates
+						[ucCurrLen]),
+						EXT_SUP_RATES_IE(pucIE)
 						->aucExtSupportedRates,
-					EXT_SUP_RATES_IE(pucIE)
+						ucIeLen);
+
+					DBGLOG_MEM8(P2P, TRACE,
+						EXT_SUP_RATES_IE(pucIE)
+						->aucExtSupportedRates,
+						EXT_SUP_RATES_IE(pucIE)
 						->ucLength);
 
-				DBGLOG_MEM8(P2P, TRACE,
-					EXT_SUP_RATES_IE(pucIE)
-					->aucExtSupportedRates,
-					EXT_SUP_RATES_IE(pucIE)
-					->ucLength);
-
-				prP2pBssInfo->ucAllSupportedRatesLen +=
-					EXT_SUP_RATES_IE(pucIE)->ucLength;
+					prP2pBssInfo->ucAllSupportedRatesLen +=
+						ucIeLen;
+				}
 				break;
+			}
 			case ELEM_ID_HT_OP:
 				/* 61 *//* V *//* TODO: */
 				{
