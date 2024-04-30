@@ -3889,6 +3889,10 @@ reqExtSetAcpiDevicePowerState(IN struct GLUE_INFO
 #define CMD_SET_SNIFFER         "SNIFFER"
 #endif /* CFG_SUPPORT_ICS */
 
+#ifdef CFG_SUPPORT_SNIFFER_RADIOTAP
+#define CMD_SET_MONITOR         "MONITOR"
+#endif
+
 /* neptune doens't support "show" entry, use "driver" to handle
  * MU GET request, and MURX_PKTCNT comes from RX_STATS,
  * so this command will reuse RX_STAT's flow
@@ -8202,6 +8206,89 @@ static int priv_driver_sniffer(IN struct net_device *prNetDev,
 }
 #endif /* CFG_SUPPORT_ICS */
 
+#ifdef CFG_SUPPORT_SNIFFER_RADIOTAP
+int priv_driver_set_monitor(IN struct net_device *prNetDev,
+			       IN char *pcCommand, IN int i4TotalLen)
+{
+	struct GLUE_INFO *prGlueInfo = NULL;
+	struct ADAPTER *prAdapter = NULL;
+	uint32_t rStatus = WLAN_STATUS_SUCCESS;
+	uint32_t u4BufLen = 0;
+	int32_t i4BytesWritten = 0;
+	int32_t i4Argc = 0;
+	int8_t *apcArgv[WLAN_CFG_ARGV_MAX] = {0};
+	int32_t i4Recv = 0;
+	int8_t *this_char = NULL;
+	uint8_t ucBandIdx, ucBand, ucPriChannel, ucChannelWidth;
+	uint8_t ucChannelS1, ucChannelS2, ucSco, fgDropFcsErrorFrame;
+	uint16_t u2Aid;
+
+	ASSERT(prNetDev);
+	if (GLUE_CHK_PR2(prNetDev, pcCommand) == FALSE)
+		return -1;
+	prGlueInfo = *((struct GLUE_INFO **) netdev_priv(prNetDev));
+	prAdapter = prGlueInfo->prAdapter;
+
+	DBGLOG(REQ, LOUD, "command is %s\n", pcCommand);
+	wlanCfgParseArgument(pcCommand, &i4Argc, apcArgv);
+	DBGLOG(REQ, LOUD, "argc is %d, apcArgv[0] = %s\n\n", i4Argc, *apcArgv);
+
+	this_char = kalStrStr(*apcArgv, "=");
+	if (!this_char)
+		return -1;
+	this_char++;
+
+	DBGLOG(REQ, LOUD, "string = %s\n", this_char);
+
+	i4Recv = sscanf(this_char, "%d-%d-%d-%d-%d-%d-%d-%d-%d",
+			&ucBandIdx, &ucBand, &ucPriChannel,
+			&ucChannelWidth, &ucChannelS1, &ucChannelS2,
+			&ucSco, &fgDropFcsErrorFrame, &u2Aid);
+
+	if (i4Recv == 9) {
+		prGlueInfo->ucBandIdx = ucBandIdx;
+		prGlueInfo->ucBand = ucBand;
+		prGlueInfo->ucPriChannel = ucPriChannel;
+		prGlueInfo->ucChannelWidth = ucChannelWidth;
+		prGlueInfo->ucChannelS1 = ucChannelS1;
+		prGlueInfo->ucChannelS2 = ucChannelS2;
+		prGlueInfo->ucSco = ucSco;
+		prGlueInfo->fgDropFcsErrorFrame = fgDropFcsErrorFrame;
+		prGlueInfo->u2Aid = u2Aid;
+
+		i4BytesWritten = kalSnprintf(pcCommand, i4TotalLen,
+			"Apply BnIdx %d\n", prGlueInfo->ucBandIdx);
+
+		rStatus = kalIoctl(prGlueInfo, wlanoidSetMonitor,
+			NULL, 0, FALSE, FALSE, TRUE, &u4BufLen);
+
+		if (rStatus != WLAN_STATUS_SUCCESS)
+			return -1;
+	} else {
+		DBGLOG(REQ, ERROR, "iwpriv wlanXX driver monitor=Option\n");
+#define RADIOTAP_OPTION \
+	"Option:[BnIdx]-[Bn]-[ChP]-[BW]-[ChS1]-[ChS2]-[Sco]-[dropFcsErr]-[AID]\n"
+		DBGLOG(REQ, ERROR, RADIOTAP_OPTION);
+#undef RADIOTAP_OPTION
+		DBGLOG(REQ, ERROR, "[BnIdx]Band Index\n");
+		DBGLOG(REQ, ERROR, "[Bn]2G=1, 5G=2, 6G=3\n");
+		DBGLOG(REQ, ERROR, "[ChP]Primary Channel\n");
+		DBGLOG(REQ, ERROR,
+			"[BW]BW20=0, BW40=0, BW80=1, BW160=2, BW80P80=3, BW320=6\n");
+		DBGLOG(REQ, ERROR, "[ChS1]Center1 Channel\n");
+		DBGLOG(REQ, ERROR, "[ChS2]Center2 Channel\n");
+		DBGLOG(REQ, ERROR, "[Sco]Secondary Channel Offset\n");
+		DBGLOG(REQ, ERROR, "[dropFcsErr]Drop FCS Error\n");
+		DBGLOG(REQ, ERROR, "[AID]OFDMA AID\n");
+
+		i4BytesWritten = kalSnprintf(pcCommand, i4TotalLen,
+					"Wrong param\n");
+	}
+
+	return i4BytesWritten;
+}
+#endif
+
 int priv_driver_set_fixed_rate(IN struct net_device *prNetDev,
 			       IN char *pcCommand, IN int i4TotalLen)
 {
@@ -9869,7 +9956,7 @@ int priv_driver_radarevent(IN struct net_device *prNetDev,
 				IN char *pcCommand, IN int i4TotalLen)
 {
 	struct GLUE_INFO *prGlueInfo = NULL;
-	struct EVENT_RDD_REPORT rEventBody;
+	struct WIFI_EVENT *rEventBody;
 	int32_t i4BytesWritten = 0;
 	uint8_t ucRoleIdx = 0, ucBssIdx = 0;
 
@@ -9886,6 +9973,12 @@ int priv_driver_radarevent(IN struct net_device *prNetDev,
 		WLAN_STATUS_SUCCESS)
 		goto error;
 
+	rEventBody = (struct WIFI_EVENT *)kalMemAlloc(
+			sizeof(struct EVENT_RDD_REPORT) +
+			sizeof(struct WIFI_EVENT), VIR_MEM_TYPE);
+	if (!rEventBody)
+		goto error;
+
 	DBGLOG(REQ, LOUD, "command is %s\n", pcCommand);
 
 	if (p2pFuncGetDfsState() != DFS_STATE_CHECKING) {
@@ -9894,12 +9987,15 @@ int priv_driver_radarevent(IN struct net_device *prNetDev,
 	}
 
 	cnmRadarDetectEvent(prGlueInfo->prAdapter,
-		(struct WIFI_EVENT *) &rEventBody);
+		(struct WIFI_EVENT *) rEventBody);
 
 	LOGBUF(pcCommand, i4TotalLen, i4BytesWritten,
 		"\nRemaining time of CAC: %dsec",
 		p2pFuncGetCacRemainingTime());
-
+	if (rEventBody)
+		kalMemFree(rEventBody,
+			VIR_MEM_TYPE,  sizeof(struct EVENT_RDD_REPORT)
+			+ sizeof(struct WIFI_EVENT));
 	return	i4BytesWritten;
 
 error:
@@ -11503,170 +11599,6 @@ int priv_driver_set_suspend_mode(IN struct net_device *prNetDev,
 
 	return 0;
 }
-
-#if CFG_SUPPORT_SNIFFER
-int priv_driver_set_monitor(IN struct net_device *prNetDev, IN char *pcCommand,
-			    IN int i4TotalLen)
-{
-	struct GLUE_INFO *prGlueInfo = NULL;
-	struct ADAPTER *prAdapter = NULL;
-	uint32_t rStatus = WLAN_STATUS_SUCCESS;
-	uint32_t u4BufLen = 0;
-	int32_t i4Argc = 0;
-	int32_t i4BytesWritten = 0;
-	int8_t *apcArgv[WLAN_CFG_ARGV_MAX] = {0};
-	struct PARAM_CUSTOM_MONITOR_SET_STRUCT rMonitorSetInfo;
-	uint8_t ucEnable = 0;
-	uint8_t ucPriChannel = 0;
-	uint8_t ucChannelWidth = 0;
-	uint8_t ucExt = 0;
-	uint8_t ucSco = 0;
-	uint8_t ucChannelS1 = 0;
-	uint8_t ucChannelS2 = 0;
-	u_int8_t fgIsLegalChannel = FALSE;
-	u_int8_t fgError = FALSE;
-	u_int8_t fgEnable = FALSE;
-	enum ENUM_BAND eBand = BAND_NULL;
-	uint32_t u4Parse = 0;
-	int32_t u4Ret = 0;
-
-	ASSERT(prNetDev);
-	if (GLUE_CHK_PR2(prNetDev, pcCommand) == FALSE)
-		return -1;
-	prGlueInfo = *((struct GLUE_INFO **) netdev_priv(prNetDev));
-	prAdapter = prGlueInfo->prAdapter;
-
-	wlanCfgParseArgument(pcCommand, &i4Argc, apcArgv);
-
-	if (i4Argc >= 5) {
-		/* ucEnable = (uint8_t) (kalStrtoul(apcArgv[1], NULL, 0));
-		 * ucPriChannel = (uint8_t) (kalStrtoul(apcArgv[2], NULL, 0));
-		 * ucChannelWidth = (uint8_t) (kalStrtoul(apcArgv[3], NULL, 0));
-		 * ucExt = (uint8_t) (kalStrtoul(apcArgv[4], NULL, 0));
-		 */
-		u4Ret = kalkStrtou32(apcArgv[1], 0, &u4Parse);
-		if (u4Ret)
-			DBGLOG(REQ, LOUD, "parse apcArgv error u4Ret=%d\n",
-			       u4Ret);
-		ucEnable = (uint8_t) u4Parse;
-		u4Ret = kalkStrtou32(apcArgv[2], 0, &u4Parse);
-		if (u4Ret)
-			DBGLOG(REQ, LOUD, "parse apcArgv error u4Ret=%d\n",
-			       u4Ret);
-		ucPriChannel = (uint8_t) u4Parse;
-		u4Ret = kalkStrtou32(apcArgv[3], 0, &u4Parse);
-		if (u4Ret)
-			DBGLOG(REQ, LOUD, "parse apcArgv error u4Ret=%d\n",
-			       u4Ret);
-		ucChannelWidth = (uint8_t) u4Parse;
-		u4Ret = kalkStrtou32(apcArgv[4], 0, &u4Parse);
-		if (u4Ret)
-			DBGLOG(REQ, LOUD, "parse apcArgv error u4Ret=%d\n",
-			       u4Ret);
-		ucExt = (uint8_t) u4Parse;
-
-		eBand = (ucPriChannel <= 14) ? BAND_2G4 : BAND_5G;
-		fgIsLegalChannel = rlmDomainIsLegalChannel(prAdapter, eBand,
-							   ucPriChannel);
-
-		if (fgIsLegalChannel == FALSE) {
-			i4BytesWritten = kalSnprintf(pcCommand, i4TotalLen,
-						  "Illegal primary channel %d",
-						  ucPriChannel);
-			return i4BytesWritten;
-		}
-
-		switch (ucChannelWidth) {
-		case 160:
-			ucChannelWidth = (uint8_t) CW_160MHZ;
-			ucSco = (uint8_t) CHNL_EXT_SCN;
-
-			if (ucPriChannel >= 36 && ucPriChannel <= 64)
-				ucChannelS2 = 50;
-			else if (ucPriChannel >= 100 && ucPriChannel <= 128)
-				ucChannelS2 = 114;
-			else
-				fgError = TRUE;
-			break;
-
-		case 80:
-			ucChannelWidth = (uint8_t) CW_80MHZ;
-			ucSco = (uint8_t) CHNL_EXT_SCN;
-
-			if (ucPriChannel >= 36 && ucPriChannel <= 48)
-				ucChannelS1 = 42;
-			else if (ucPriChannel >= 52 && ucPriChannel <= 64)
-				ucChannelS1 = 58;
-			else if (ucPriChannel >= 100 && ucPriChannel <= 112)
-				ucChannelS1 = 106;
-			else if (ucPriChannel >= 116 && ucPriChannel <= 128)
-				ucChannelS1 = 122;
-			else if (ucPriChannel >= 132 && ucPriChannel <= 144)
-				ucChannelS1 = 138;
-			else if (ucPriChannel >= 149 && ucPriChannel <= 161)
-				ucChannelS1 = 155;
-			else
-				fgError = TRUE;
-			break;
-
-		case 40:
-			ucChannelWidth = (uint8_t) CW_20_40MHZ;
-			ucSco = (ucExt) ? (uint8_t) CHNL_EXT_SCA :
-				(uint8_t) CHNL_EXT_SCB;
-			break;
-
-		case 20:
-			ucChannelWidth = (uint8_t) CW_20_40MHZ;
-			ucSco = (uint8_t) CHNL_EXT_SCN;
-			break;
-
-		default:
-			fgError = TRUE;
-			break;
-		}
-
-		if (fgError) {
-			i4BytesWritten =
-			    kalSnprintf(pcCommand, i4TotalLen,
-				     "Invalid primary channel %d with bandwidth %d",
-				     ucPriChannel, ucChannelWidth);
-			return i4BytesWritten;
-		}
-
-		fgEnable = (ucEnable) ? TRUE : FALSE;
-
-		if (prGlueInfo->fgIsEnableMon != fgEnable) {
-			prGlueInfo->fgIsEnableMon = fgEnable;
-			schedule_work(&prGlueInfo->monWork);
-		}
-
-		kalMemZero(&rMonitorSetInfo, sizeof(rMonitorSetInfo));
-
-		rMonitorSetInfo.ucEnable = ucEnable;
-		rMonitorSetInfo.ucPriChannel = ucPriChannel;
-		rMonitorSetInfo.ucSco = ucSco;
-		rMonitorSetInfo.ucChannelWidth = ucChannelWidth;
-		rMonitorSetInfo.ucChannelS1 = ucChannelS1;
-		rMonitorSetInfo.ucChannelS2 = ucChannelS2;
-
-		rStatus = kalIoctl(prGlueInfo, wlanoidSetMonitor,
-				   &rMonitorSetInfo, sizeof(rMonitorSetInfo),
-				   FALSE, FALSE, TRUE, &u4BufLen);
-
-		i4BytesWritten =
-		    kalSnprintf(pcCommand, i4TotalLen, "set monitor config %s",
-			     (rStatus == WLAN_STATUS_SUCCESS) ?
-			     "success" : "fail");
-
-		return i4BytesWritten;
-	}
-
-	i4BytesWritten = kalSnprintf(pcCommand, i4TotalLen,
-				  "monitor [Enable][PriChannel][ChannelWidth][Sco]");
-
-	return i4BytesWritten;
-}
-#endif
 
 int priv_driver_set_bf(IN struct net_device *prNetDev, IN char *pcCommand,
 			 IN int i4TotalLen)
@@ -15419,6 +15351,9 @@ struct PRIV_CMD_HANDLER priv_cmd_handlers[] = {
 #if (CFG_SUPPORT_ICS == 1)
 	{CMD_SET_SNIFFER, priv_driver_sniffer},
 #endif /* CFG_SUPPORT_ICS */
+#ifdef CFG_SUPPORT_SNIFFER_RADIOTAP
+	{CMD_SET_MONITOR, priv_driver_set_monitor},
+#endif
 	{CMD_GET_SW_CTRL, priv_driver_get_sw_ctrl},
 	{CMD_SET_MCR, priv_driver_set_mcr},
 	{CMD_GET_MCR, priv_driver_get_mcr},
@@ -15495,9 +15430,6 @@ struct PRIV_CMD_HANDLER priv_cmd_handlers[] = {
 #if CFG_SUPPORT_DBDC
 	{CMD_SET_DBDC, priv_driver_set_dbdc},
 #endif /*CFG_SUPPORT_DBDC*/
-#if CFG_SUPPORT_SNIFFER
-	{CMD_SETMONITOR, priv_driver_set_monitor},
-#endif
 	{CMD_GET_QUE_INFO, priv_driver_get_que_info},
 	{CMD_GET_MEM_INFO, priv_driver_get_mem_info},
 	{CMD_GET_HIF_INFO, priv_driver_get_hif_info},

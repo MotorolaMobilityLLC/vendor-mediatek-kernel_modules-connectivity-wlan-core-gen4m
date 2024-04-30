@@ -682,6 +682,12 @@ u_int8_t halTxIsCmdBufEnough(IN struct ADAPTER *prAdapter)
 #endif
 #endif /* CFG_SUPPORT_CONNAC2X == 1 */
 
+	/* Port idx sanity */
+	if (u2Port >= NUM_OF_TX_RING) {
+		DBGLOG(HAL, ERROR, "Invalid Port[%u]\n", u2Port);
+		return FALSE;
+	}
+
 	prTxRing = &prHifInfo->TxRing[u2Port];
 
 	if (prTxRing->u4UsedCnt + 1 < TX_RING_SIZE)
@@ -1867,6 +1873,8 @@ bool halWpdmaAllocRxRing(struct GLUE_INFO *prGlueInfo, uint32_t u4Num,
 	pRxRing->u4BufSize = u4BufSize;
 	pRxRing->u4RingSize = u4Size;
 	pRxRing->fgRxSegPkt = FALSE;
+	pRxRing->pvPacket = NULL;
+	pRxRing->u4PacketLen = 0;
 
 	for (u4Idx = 0; u4Idx < u4Size; u4Idx++) {
 		/* Init RX Ring Size, Va, Pa variables */
@@ -1972,7 +1980,7 @@ bool halWpdmaAllocRing(struct GLUE_INFO *prGlueInfo, bool fgAllocMem)
 	/* Data Rx path */
 	if (!halWpdmaAllocRxRing(prGlueInfo, RX_RING_DATA_IDX_0,
 				 RX_RING0_SIZE, RXD_SIZE,
-				 CFG_RX_MAX_PKT_SIZE, fgAllocMem)) {
+				 CFG_RX_MAX_MPDU_SIZE, fgAllocMem)) {
 		DBGLOG(HAL, ERROR, "AllocRxRing[0] fail\n");
 		return false;
 	}
@@ -2601,6 +2609,11 @@ static bool halWpdmaFillTxRing(struct GLUE_INFO *prGlueInfo,
 	u2Port = halTxRingDataSelect(
 		prGlueInfo->prAdapter, prToken->prMsduInfo);
 	prTxRing = &prHifInfo->TxRing[u2Port];
+
+	if (prTxRing->TxCpuIdx >= TX_RING_SIZE) {
+		DBGLOG(HAL, ERROR, "Error TxCpuIdx[%u]\n", prTxRing->TxCpuIdx);
+		return false;
+	}
 
 	pTxCell = &prTxRing->Cell[prTxRing->TxCpuIdx];
 	prToken->u4CpuIdx = prTxRing->TxCpuIdx;
