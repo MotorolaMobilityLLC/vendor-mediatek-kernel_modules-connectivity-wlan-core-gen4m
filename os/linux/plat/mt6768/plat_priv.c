@@ -20,7 +20,6 @@
 #else
 #include <cpu_ctrl.h>
 #include <topo_ctrl.h>
-#include <helio-dvfsrc-opp.h>
 #if KERNEL_VERSION(4, 19, 0) <= CFG80211_VERSION_CODE
 #include <linux/soc/mediatek/mtk-pm-qos.h>
 #define pm_qos_add_request(_req, _class, _value) \
@@ -291,7 +290,7 @@ void kalSetDrvEmiMpuProtection(phys_addr_t emiPhyBase, uint32_t offset,
 	DBGLOG(INIT, INFO, "emiPhyBase: 0x%p, offset: %d, size: %d\n",
 				emiPhyBase, offset, size);
 
-	ret = mtk_emimpu_init_region(&region, 18);
+	ret = mtk_emimpu_init_region(&region, 29);
 	if (ret) {
 		DBGLOG(INIT, ERROR, "mtk_emimpu_init_region failed, ret: %d\n",
 				ret);
